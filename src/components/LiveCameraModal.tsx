@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Video, Mic, Volume2, VolumeX, RefreshCw } from 'lucide-react';
+import { Video, Mic, Volume2, VolumeX, RefreshCw, Sun } from 'lucide-react';
 import { startParentWebRTCSession, WebRTCSignalingSession } from '../services/webrtc';
-import { sendCmd, stopStreamNode } from '../services/firebase';
+import { database, sendCmd } from '../services/firebase';
+import { ref, onValue } from 'firebase/database';
 
 interface Props {
   device: any;
@@ -14,22 +15,86 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
   const [mode, setMode] = useState<'camera' | 'audio'>('camera');
   const [facing, setFacing] = useState<'front' | 'back'>('back');
   const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [lowLightBoost, setLowLightBoost] = useState<boolean>(false);
   const [status, setStatus] = useState('Connecting to child stream...');
   const peerSessionRef = useRef<WebRTCSignalingSession | null>(null);
+  const facingRef = useRef<'front' | 'back'>('back');
+  const isStoppedByParentRef = useRef<boolean>(false);
+  const streamStartedRef = useRef<boolean>(false);
 
-  const targetCode = device.pairingCode || device.deviceId;
+  useEffect(() => {
+    facingRef.current = facing;
+  }, [facing]);
+
+  useEffect(() => {
+    if (mode !== 'camera') {
+      setLowLightBoost(false);
+    }
+  }, [mode]);
+
+  const targetCode = String(device.pairingCode || device.deviceId || '')
+    .trim()
+    .toUpperCase()
+    .replace(/^DEV_|^CHILD_/i, '');
+
+  const syncVideoToLiveEdge = () => {
+    const el = videoRef.current;
+    if (!el) return;
+    try {
+      if (el.buffered && el.buffered.length > 0) {
+        const end = el.buffered.end(el.buffered.length - 1);
+        if (end - el.currentTime > 1.2) {
+          el.currentTime = Math.max(0, end - 0.25);
+        }
+      }
+      if (el.paused) {
+        el.play().catch(() => {});
+      }
+    } catch {
+      // ignore buffer or playback sync errors on live streams
+    }
+  };
 
   useEffect(() => {
     let isMounted = true;
+    let streamUnsub: (() => void) | null = null;
+    isStoppedByParentRef.current = false;
+    streamStartedRef.current = false;
     setStatus(mode === 'audio' ? 'Connecting to child microphone...' : 'Connecting to child camera...');
+
+    if (database && targetCode) {
+      const streamRef = ref(database, `devices/${targetCode}/stream`);
+      streamUnsub = onValue(streamRef, (snap) => {
+        if (!isMounted) return;
+        if (!snap.exists()) {
+          if (!isStoppedByParentRef.current && streamStartedRef.current) {
+            setStatus('Stream stopped by child device');
+          }
+          return;
+        }
+        const data = snap.val();
+        if (data?.status === 'stopped') {
+          if (!isStoppedByParentRef.current && streamStartedRef.current) {
+            setStatus('Stream stopped by child device');
+          }
+        } else if (data?.status === 'active' || data?.status === 'streaming') {
+          streamStartedRef.current = true;
+          setStatus((prev) =>
+            prev.includes('Active') ? prev : 'Child stream ready • Connecting media...'
+          );
+        }
+      });
+    }
 
     startParentWebRTCSession(device.deviceId, parentUid, device.childId, {
       pairingCode: device.pairingCode,
       mode,
-      cameraFacing: facing,
+      cameraFacing: facingRef.current,
       onStream: (stream) => {
         if (isMounted && videoRef.current) {
+          streamStartedRef.current = true;
           videoRef.current.srcObject = stream;
+          videoRef.current.onloadedmetadata = syncVideoToLiveEdge;
           videoRef.current.play().catch(() => {});
           setStatus(mode === 'audio' ? 'Live Audio Active' : 'Live Camera Active');
         }
@@ -50,24 +115,34 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
 
     return () => {
       isMounted = false;
+      if (streamUnsub) {
+        try {
+          streamUnsub();
+        } catch {
+          // ignore
+        }
+        streamUnsub = null;
+      }
       if (peerSessionRef.current) {
         peerSessionRef.current.cleanup();
         peerSessionRef.current = null;
       }
       if (videoRef.current) {
+        videoRef.current.onloadedmetadata = null;
         videoRef.current.srcObject = null;
       }
     };
-  }, [device.deviceId, device.pairingCode, parentUid, device.childId, mode]);
+  }, [device.deviceId, device.pairingCode, parentUid, device.childId, mode, targetCode]);
 
   const handleSwitchLens = async () => {
     const nextFacing = facing === 'front' ? 'back' : 'front';
     setFacing(nextFacing);
+    facingRef.current = nextFacing;
     setStatus(`Switching to ${nextFacing} camera...`);
 
     if (peerSessionRef.current) {
       await peerSessionRef.current.switchCamera(nextFacing);
-    } else {
+    } else if (targetCode) {
       await sendCmd(targetCode, 'switchCamera', {
         cameraFacing: nextFacing,
         parentUid,
@@ -76,16 +151,12 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
     }
   };
 
-  const handleClose = async () => {
+  const handleClose = () => {
+    isStoppedByParentRef.current = true;
     if (peerSessionRef.current) {
       peerSessionRef.current.cleanup();
       peerSessionRef.current = null;
     }
-    await sendCmd(targetCode, 'stopStream', {
-      parentUid,
-      childId: device.childId,
-    }).catch(() => {});
-    await stopStreamNode(targetCode).catch(() => {});
     onClose();
   };
 
@@ -104,7 +175,10 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
           autoPlay
           playsInline
           muted={isMuted}
-          className={`w-full h-full object-contain ${mode === 'audio' ? 'opacity-0 absolute inset-0' : ''}`}
+          onTimeUpdate={syncVideoToLiveEdge}
+          className={`w-full h-full object-contain transition-all duration-200 ${
+            mode === 'audio' ? 'opacity-0 absolute inset-0' : ''
+          } ${mode === 'camera' && lowLightBoost ? 'brightness-125 contrast-110' : ''}`}
         />
         {mode === 'audio' && (
           <div className="flex flex-col items-center gap-3 text-center px-6">
@@ -120,6 +194,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
       {/* Control Bar */}
       <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
         <button
+          type="button"
           onClick={() => setMode('camera')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border transition-all ${
             mode === 'camera'
@@ -132,6 +207,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
         </button>
 
         <button
+          type="button"
           onClick={() => setMode('audio')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border transition-all ${
             mode === 'audio'
@@ -145,6 +221,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
 
         {mode === 'camera' && (
           <button
+            type="button"
             onClick={handleSwitchLens}
             className="flex items-center gap-2 px-4 py-2.5 bg-white/10 hover:bg-white/20 text-white rounded-xl transition-all text-xs font-bold border border-white/10"
           >
@@ -153,7 +230,23 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
           </button>
         )}
 
+        {mode === 'camera' && (
+          <button
+            type="button"
+            onClick={() => setLowLightBoost((prev) => !prev)}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border transition-all ${
+              lowLightBoost
+                ? 'bg-amber-500/25 border-amber-400/60 text-amber-200'
+                : 'bg-white/10 hover:bg-white/20 text-white border-white/10'
+            }`}
+          >
+            <Sun className="w-4 h-4" />
+            <span>{lowLightBoost ? 'Low-Light: ON' : 'Low-Light'}</span>
+          </button>
+        )}
+
         <button
+          type="button"
           onClick={() => setIsMuted((m) => !m)}
           className="flex items-center gap-2 px-4 py-2.5 bg-white/10 hover:bg-white/20 text-white rounded-xl transition-all text-xs font-bold border border-white/10"
         >
@@ -162,6 +255,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
         </button>
 
         <button
+          type="button"
           onClick={handleClose}
           className="px-6 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl transition-all text-xs font-bold shadow-lg shadow-rose-900/20"
         >

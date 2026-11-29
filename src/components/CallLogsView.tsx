@@ -40,7 +40,7 @@ export const CallLogsView: React.FC<CallLogsViewProps> = ({
 
   const pairingCode = useMemo(() => {
     if (!currentDevice) return '';
-    return (currentDevice.pairingCode || currentDevice.childId?.replace('child_', '') || currentDevice.deviceId || '').trim();
+    return (currentDevice.pairingCode || currentDevice.childId?.replace('child_', '') || currentDevice.deviceId || '').trim().toUpperCase();
   }, [currentDevice]);
 
   // Real-time call logs from Firebase RTDB under /devices/{pairingCode}/callLogs
@@ -83,11 +83,11 @@ export const CallLogsView: React.FC<CallLogsViewProps> = ({
             if (prev && now.getTime() - prev.getTime() < 1000) return prev;
             return now;
           });
-        setIsListening(prev => prev === false ? prev : false);
+        setIsListening(false);
       },
       (err) => {
         console.warn('Realtime Database call logs listener error:', err);
-        setIsListening(prev => prev === false ? prev : false);
+        setIsListening(false);
       }
     );
 

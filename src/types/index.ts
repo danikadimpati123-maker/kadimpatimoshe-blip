@@ -46,18 +46,9 @@ export interface NotificationItem {
   category?: string;
 }
 
-export interface AppUsageItem {
-  id?: string;
-  appName: string;
-  packageName?: string;
-  hoursUsed?: number;
-  duration?: number | string;
-  durationText?: string;
-  category?: string;
-  icon?: string;
-  color?: string;
-  lastTimeUsed?: number | string;
-}
+import type { AppUsageEntry } from '../services/appUsagePipeline';
+
+export type AppUsageItem = AppUsageEntry;
 
 export interface DeviceTelemetryData {
   pairingCode: string;

@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Bell, Search, MessageSquare, Gamepad2, GraduationCap, Share2, Clock, CheckCircle2, Radio, Trash2, X } from 'lucide-react';
 import { ParentChildDevice, NotificationItem } from '../types';
-import { updateChildNotifications } from '../services/firebase';
 import { watchNotifs } from '../services/notifPipeline';
+import { remove } from 'firebase/database';
+import { pathRef } from '../services/rtdb';
 
 type CategoryFilter = 'all' | 'messaging' | 'social' | 'education' | 'game';
 
@@ -53,7 +54,7 @@ export const NotificationsView: React.FC<{
   onSelectDevice: (d: ParentChildDevice) => void;
 }> = ({ devices, selectedDevice, onSelectDevice }) => {
   const currentDevice = selectedDevice || devices[0];
-  const pairingCode = (currentDevice?.pairingCode || currentDevice?.childId?.replace('child_', '') || currentDevice?.deviceId || '').trim();
+  const pairingCode = (currentDevice?.pairingCode || currentDevice?.childId?.replace('child_', '') || currentDevice?.deviceId || '').trim().toUpperCase();
 
   const [liveList, setLiveList] = useState<NotificationItem[] | null>(null);
   const [isListening, setIsListening] = useState(false);
@@ -113,7 +114,7 @@ export const NotificationsView: React.FC<{
     if (!pairingCode) return;
     setClearing(true);
     try {
-      await updateChildNotifications(pairingCode, []);
+      await remove(pathRef(pairingCode, 'notifications'));
       setLiveList([]);
       setFeedback('Cleared notifications in Firebase RTDB');
     } finally {

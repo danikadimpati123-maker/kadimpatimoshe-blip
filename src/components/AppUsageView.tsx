@@ -4,10 +4,7 @@ import {
   Smartphone, 
   Clock, 
   TrendingUp, 
-  AlertTriangle, 
-  Sparkles,
   Shield,
-  Video,
   PlaySquare,
   Tv,
   MessageSquare,
@@ -18,14 +15,11 @@ import {
   Camera,
   Phone,
   Layers,
-  RefreshCw,
   CheckCircle2,
-  Activity,
-  Trash2,
-  Send
+  Activity
 } from 'lucide-react';
-import { ParentChildDevice, AppUsageItem } from '../types';
-import { subscribeToChildAppUsage, updateChildAppUsage } from '../services/firebase';
+import { ParentChildDevice } from '../types';
+import { watchAppUsage, clearAppUsage, AppUsageEntry } from '../services/appUsagePipeline';
 
 interface AppUsageViewProps {
   devices: ParentChildDevice[];
@@ -41,8 +35,14 @@ const RenderAppIcon: React.FC<{
   appName: string; 
   color?: string; 
   category?: string;
-}> = ({ icon, appName, color = '#6366F1' }) => {
+  size?: 'sm' | 'md';
+}> = ({ icon, appName, color = '#6366F1', size = 'md' }) => {
   const [imageError, setImageError] = useState(false);
+  const isSmall = size === 'sm';
+  const iconSizeClass = isSmall ? 'w-3.5 h-3.5 text-white' : 'w-5 h-5 text-white';
+  const containerClass = isSmall 
+    ? 'w-6 h-6 rounded-md' 
+    : 'w-10 h-10 rounded-xl';
 
   if (icon && (icon.startsWith('http://') || icon.startsWith('https://') || icon.startsWith('data:')) && !imageError) {
     return (
@@ -50,7 +50,7 @@ const RenderAppIcon: React.FC<{
         src={icon}
         alt={appName}
         onError={() => setImageError(true)}
-        className="w-10 h-10 rounded-xl object-contain p-1 border border-neutral-100 bg-white shadow-xs shrink-0"
+        className={`${containerClass} object-contain p-0.5 border border-neutral-100 bg-white shadow-xs shrink-0`}
       />
     );
   }
@@ -59,21 +59,21 @@ const RenderAppIcon: React.FC<{
   const nameLower = (appName || '').toLowerCase();
 
   const getIconComponent = () => {
-    if (iconName.includes('youtube') || nameLower.includes('youtube')) return <PlaySquare className="w-5 h-5 text-white" />;
-    if (iconName.includes('video') || iconName.includes('tv') || nameLower.includes('tiktok') || nameLower.includes('netflix')) return <Tv className="w-5 h-5 text-white" />;
-    if (iconName.includes('message') || iconName.includes('chat') || nameLower.includes('whatsapp') || nameLower.includes('telegram')) return <MessageSquare className="w-5 h-5 text-white" />;
-    if (iconName.includes('game') || iconName.includes('gamepad') || nameLower.includes('roblox') || nameLower.includes('free fire') || nameLower.includes('minecraft')) return <Gamepad2 className="w-5 h-5 text-white" />;
-    if (iconName.includes('globe') || iconName.includes('browser') || nameLower.includes('chrome') || nameLower.includes('firefox')) return <Globe className="w-5 h-5 text-white" />;
-    if (iconName.includes('music') || nameLower.includes('spotify') || nameLower.includes('audio')) return <Music className="w-5 h-5 text-white" />;
-    if (iconName.includes('book') || nameLower.includes('duolingo') || nameLower.includes('learn')) return <BookOpen className="w-5 h-5 text-white" />;
-    if (iconName.includes('camera') || iconName.includes('photo') || nameLower.includes('instagram') || nameLower.includes('snapchat')) return <Camera className="w-5 h-5 text-white" />;
-    if (iconName.includes('phone') || nameLower.includes('call')) return <Phone className="w-5 h-5 text-white" />;
-    return <Smartphone className="w-5 h-5 text-white" />;
+    if (iconName.includes('youtube') || nameLower.includes('youtube')) return <PlaySquare className={iconSizeClass} />;
+    if (iconName.includes('video') || iconName.includes('tv') || nameLower.includes('tiktok') || nameLower.includes('netflix')) return <Tv className={iconSizeClass} />;
+    if (iconName.includes('message') || iconName.includes('chat') || nameLower.includes('whatsapp') || nameLower.includes('telegram')) return <MessageSquare className={iconSizeClass} />;
+    if (iconName.includes('game') || iconName.includes('gamepad') || nameLower.includes('roblox') || nameLower.includes('free fire') || nameLower.includes('minecraft')) return <Gamepad2 className={iconSizeClass} />;
+    if (iconName.includes('globe') || iconName.includes('browser') || nameLower.includes('chrome') || nameLower.includes('firefox')) return <Globe className={iconSizeClass} />;
+    if (iconName.includes('music') || nameLower.includes('spotify') || nameLower.includes('audio')) return <Music className={iconSizeClass} />;
+    if (iconName.includes('book') || nameLower.includes('duolingo') || nameLower.includes('learn')) return <BookOpen className={iconSizeClass} />;
+    if (iconName.includes('camera') || iconName.includes('photo') || nameLower.includes('instagram') || nameLower.includes('snapchat')) return <Camera className={iconSizeClass} />;
+    if (iconName.includes('phone') || nameLower.includes('call')) return <Phone className={iconSizeClass} />;
+    return <Smartphone className={iconSizeClass} />;
   };
 
   return (
     <div
-      className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-xs"
+      className={`${containerClass} flex items-center justify-center shrink-0 shadow-xs`}
       style={{ backgroundColor: color || '#6366F1' }}
     >
       {getIconComponent()}
@@ -90,11 +90,11 @@ export const AppUsageView: React.FC<AppUsageViewProps> = ({
 
   const pairingCode = useMemo(() => {
     if (!currentDevice) return '';
-    return (currentDevice.pairingCode || currentDevice.childId?.replace('child_', '') || currentDevice.deviceId || '').trim();
+    return (currentDevice.pairingCode || currentDevice.childId?.replace('child_', '') || currentDevice.deviceId || '').trim().toUpperCase();
   }, [currentDevice]);
 
   // Real-time app usage state from Firebase RTDB
-  const [appUsage, setAppUsage] = useState<AppUsageItem[]>([]);
+  const [appUsage, setAppUsage] = useState<AppUsageEntry[]>([]);
   const [isListening, setIsListening] = useState(false);
   const [lastSyncTime, setLastSyncTime] = useState<Date | null>(null);
   const [hasLoadedInitial, setHasLoadedInitial] = useState(false);
@@ -110,25 +110,13 @@ export const AppUsageView: React.FC<AppUsageViewProps> = ({
     setHasLoadedInitial(false);
     setIsListening(true);
 
-    const unsubscribe = subscribeToChildAppUsage(
+    const unsubscribe = watchAppUsage(
       pairingCode,
-      (liveUsage) => {
-        setAppUsage(prev => {
-          if (JSON.stringify(prev) === JSON.stringify(liveUsage)) return prev;
-          return liveUsage || [];
-        });
-        setLastSyncTime(prev => {
-          const now = new Date();
-          if (prev && now.getTime() - prev.getTime() < 1000) return prev;
-          return now;
-        });
-        setHasLoadedInitial(prev => prev === true ? prev : true);
-        setIsListening(prev => prev === false ? prev : false);
-      },
-      (err) => {
-        console.warn('App usage listener warning:', err);
-        setHasLoadedInitial(prev => prev === true ? prev : true);
-        setIsListening(prev => prev === false ? prev : false);
+      (liveUsage: AppUsageEntry[]) => {
+        setAppUsage(liveUsage);
+        setLastSyncTime(new Date());
+        setHasLoadedInitial(true);
+        setIsListening(true);
       }
     );
 
@@ -142,7 +130,7 @@ export const AppUsageView: React.FC<AppUsageViewProps> = ({
   const handleClearAppUsage = async () => {
     if (!pairingCode) return;
     try {
-      await updateChildAppUsage(pairingCode, []);
+      await clearAppUsage(pairingCode);
       setAppUsage([]);
     } catch (err) {
       console.error('Failed to clear app usage in Firebase RTDB:', err);
@@ -357,12 +345,13 @@ export const AppUsageView: React.FC<AppUsageViewProps> = ({
 
                         {/* App Icon & Label below */}
                         <div className="flex flex-col items-center mt-3 max-w-[80px]">
-                          <div className="w-6 h-6 rounded-md overflow-hidden mb-1">
+                          <div className="mb-1">
                             <RenderAppIcon 
                               icon={app.icon} 
                               appName={app.appName} 
                               color={app.color} 
                               category={app.category} 
+                              size="sm"
                             />
                           </div>
                           <span className="text-[11px] font-bold text-neutral-800 truncate w-full text-center" title={app.appName}>

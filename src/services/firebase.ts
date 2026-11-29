@@ -18,6 +18,7 @@ import {
   watchCmd,
   ackCmd,
   startStreamNode,
+  updateStreamStatus,
   sendSDP,
   watchSDP,
   addIce,
@@ -45,6 +46,7 @@ export {
   watchCmd,
   ackCmd,
   startStreamNode,
+  updateStreamStatus,
   sendSDP,
   watchSDP,
   addIce,
@@ -100,8 +102,41 @@ export const getOrCreateChildPairingCode = async (
   deviceId: string,
   modelName = "Child Device"
 ) => {
+  // 1. Check if this account already has linked child devices (supports multi-device)
+  const childrenSnap = await get(ref(db, `parents/${uid}/children`));
+  if (childrenSnap.exists()) {
+    const childrenMap = childrenSnap.val() || {};
+    const activeChildren = Object.values(childrenMap).filter(
+      (c: any) =>
+        c &&
+        c.status !== "deleted" &&
+        c.status !== "unpaired" &&
+        c.isPaired !== false &&
+        c.pairingCode
+    ) as any[];
+
+    const matchedByDevice = activeChildren.find((c) => c.deviceId === deviceId);
+    const existingChild = matchedByDevice || activeChildren[0];
+
+    if (existingChild?.pairingCode) {
+      const linkedCode = norm(existingChild.pairingCode);
+      await set(ref(db, `user_pairing_codes/${uid}`), linkedCode).catch(() => {});
+      return linkedCode;
+    }
+  }
+
+  // 2. Check existing saved code for this user (verify it wasn't deleted)
   const snap = await get(ref(db, `user_pairing_codes/${uid}`));
-  if (snap.exists()) return norm(snap.val());
+  if (snap.exists() && snap.val()) {
+    const savedCode = norm(snap.val());
+    const devSnap = await get(pathRef(savedCode));
+    const devData = devSnap.val();
+    if (devSnap.exists() && devData?.status !== "deleted" && devData?.status !== "unpaired") {
+      return savedCode;
+    }
+  }
+
+  // 3. First-time install only: generate a brand new pairing code
   const code = makeCode();
   const now = Date.now();
   await update(ref(db), {
@@ -189,6 +224,13 @@ export const deleteChildDevice = async (
   }
 
   try {
+    const savedCodeSnap = await get(ref(db, `user_pairing_codes/${uid}`));
+    if (savedCodeSnap.exists() && (!c || norm(savedCodeSnap.val()) === c)) {
+      removals.push(remove(ref(db, `user_pairing_codes/${uid}`)));
+    }
+  } catch {}
+
+  try {
     const snap = await get(ref(db, `parents/${uid}/children`));
     if (snap.exists()) {
       const childrenMap = snap.val() || {};
@@ -209,7 +251,10 @@ export const deleteChildDevice = async (
 };
 
 export const handleResetConsoleData = (parentUid: string) =>
-  remove(ref(db, `parents/${parentUid}/children`));
+  Promise.allSettled([
+    remove(ref(db, `parents/${parentUid}/children`)),
+    remove(ref(db, `user_pairing_codes/${parentUid}`)),
+  ]);
 
 export const subscribeToChildDevices = (
   parentUid: string,
@@ -368,4 +413,13 @@ export const pushChildNotification = async (
     timestamp: now,
   }));
 };
+
+export {
+  pushAppUsageEntry,
+  watchAppUsage,
+  clearAppUsage,
+  type AppUsageEntry,
+  type AppUsageInput,
+} from "./appUsagePipeline";
+
 

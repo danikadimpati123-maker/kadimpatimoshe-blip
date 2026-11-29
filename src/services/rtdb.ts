@@ -120,11 +120,19 @@ export const ackCmd = (code: string) =>
 export const startStreamNode = (code: string, mode: StreamMode) =>
   set(pathRef(code, "stream"), {
     mode,
+    status: "active",
     startedAt: Date.now(),
+    updatedAt: Date.now(),
     offer: null,
     answer: null,
     childCandidates: null,
     parentCandidates: null,
+  });
+
+export const updateStreamStatus = (code: string, status: "active" | "stopped" | "error") =>
+  update(pathRef(code, "stream"), {
+    status,
+    updatedAt: Date.now(),
   });
 
 export const sendSDP = (code: string, type: "offer" | "answer", sdp: RTCSessionDescriptionInit) =>

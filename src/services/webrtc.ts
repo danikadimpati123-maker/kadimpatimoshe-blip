@@ -1,3 +1,5 @@
+
+
 import {
   database,
   norm,
@@ -10,7 +12,8 @@ import {
   stopStreamNode,
   sanitizeForRTDB,
 } from './firebase';
-import { ref, update, onValue, off, get } from 'firebase/database';
+import { ref, get, onValue, off, update, DataSnapshot } from 'firebase/database';
+import { acquireAndConfigureMediaStream } from './mediaStreamPipeline';
 
 export const peerConfiguration: RTCConfiguration = {
   iceServers: [
@@ -127,7 +130,7 @@ export const subscribeToChildPairingCodeValidity = (
 
   if (database && cleanCode) {
     const devRef = ref(database, `devices/${cleanCode}`);
-    const unsubDev = onValue(devRef, (snap) => {
+    const unsubDev = onValue(devRef, (snap: DataSnapshot) => {
       if (!isSubscribed || !snap.exists()) return;
       const data = snap.val();
       if (data?.newPairingCode && norm(String(data.newPairingCode)) !== cleanCode) {
@@ -145,7 +148,7 @@ export const subscribeToChildPairingCodeValidity = (
         });
       }
     });
-    unsubs.push(() => off(devRef, 'value', unsubDev));
+    unsubs.push(unsubDev);
   }
 
   return () => {
@@ -276,60 +279,22 @@ export const startWebRTC = async (
     if (isChild) {
       await startStreamNode(cleanCode, mode);
 
-      if (mode === 'screen') {
-        options.onStatusChange?.('Requesting screen capture permissions…');
-        if (!navigator.mediaDevices?.getDisplayMedia) {
-          const err = new Error('Screen sharing is not supported in this browser.');
-          options.onError?.(err);
-          throw err;
-        }
-        try {
-          localStream = await navigator.mediaDevices.getDisplayMedia({
-            video: { displaySurface: 'monitor', logicalSurface: true, cursor: 'always' } as any,
-            audio: false,
-          });
-        } catch (screenErr: any) {
-          const msg = screenErr?.message?.includes('Permission') || screenErr?.name === 'NotAllowedError'
-            ? 'Permission denied'
-            : (screenErr?.message || 'Screen sharing is not supported in this browser.');
-          const err = new Error(msg);
-          options.onError?.(err);
-          throw err;
-        }
-      } else {
-        options.onStatusChange?.(
-          mode === 'audio' ? 'Requesting microphone access…' : 'Requesting camera & mic access…'
-        );
-        const facingIdeal =
-          options.cameraFacing === 'front' || options.cameraFacing === 'user'
-            ? 'user'
-            : 'environment';
-        try {
-          localStream = await navigator.mediaDevices.getUserMedia({
-            video: mode === 'camera' ? { facingMode: { ideal: facingIdeal } } : false,
-            audio: true,
-          });
-        } catch (mediaErr: any) {
-          const msg = mediaErr?.message?.includes('Permission') || mediaErr?.name === 'NotAllowedError'
-            ? 'Permission denied'
-            : (mediaErr?.message || 'Camera or microphone permission denied.');
-          const err = new Error(msg);
-          options.onError?.(err);
-          throw err;
-        }
-      }
+      const { stream: capturedStream } = await acquireAndConfigureMediaStream(peer, {
+        mode,
+        cameraFacing: options.cameraFacing,
+        isCleanedUp: () => isCleanedUp,
+        onStatusChange: options.onStatusChange,
+        onLocalStream: options.onLocalStream,
+        onStream: options.onStream,
+        onError: options.onError,
+      });
 
-      if (isCleanedUp) {
-        localStream.getTracks().forEach((t) => t.stop());
-        localStream = null;
+      if (!capturedStream || isCleanedUp) {
+        capturedStream?.getTracks().forEach((t) => t.stop());
         return { peerConnection: null, cleanup };
       }
 
-      options.onLocalStream?.(localStream);
-      if (!options.onLocalStream) {
-        options.onStream?.(localStream);
-      }
-      localStream.getTracks().forEach((t) => peer.addTrack(t, localStream!));
+      localStream = capturedStream;
 
       const offer = await peer.createOffer();
       await peer.setLocalDescription(offer);
@@ -424,6 +389,7 @@ export const startParentWebRTCSession = async (
   let currentFacing = options.cameraFacing || 'back';
   let activeSession: ManagedWebRTCSession | null = null;
   let validityUnsub: (() => void) | null = null;
+  let stopTimer: any = null;
   let isCleanedUp = false;
 
   if (activePairingCode) {
@@ -442,6 +408,10 @@ export const startParentWebRTCSession = async (
   }
 
   const initConnection = async () => {
+    if (stopTimer) {
+      clearTimeout(stopTimer);
+      stopTimer = null;
+    }
     activeSession?.cleanup();
     activeSession = null;
     if (isCleanedUp) return;
@@ -494,6 +464,10 @@ export const startParentWebRTCSession = async (
     cleanup: () => {
       if (isCleanedUp) return;
       isCleanedUp = true;
+      if (stopTimer) {
+        clearTimeout(stopTimer);
+        stopTimer = null;
+      }
       if (validityUnsub) {
         validityUnsub();
         validityUnsub = null;
@@ -501,7 +475,9 @@ export const startParentWebRTCSession = async (
       activeSession?.cleanup();
       activeSession = null;
       sendCmd(activePairingCode, 'stopStream', { parentUid, childId }).catch(() => {});
-      stopStreamNode(activePairingCode).catch(() => {});
+      stopTimer = setTimeout(() => {
+        stopStreamNode(activePairingCode).catch(() => {});
+      }, 800);
     },
   };
 };
@@ -534,7 +510,7 @@ export const subscribeToDeviceScreen = (
   let isSubscribed = true;
   const screenRef = ref(database, `devices/${cleanKey}/screen`);
 
-  const handleValue = (snapshot: any) => {
+  const handleValue = (snapshot: DataSnapshot) => {
     if (!isSubscribed) return;
     try {
       if (snapshot.exists()) {
@@ -549,14 +525,16 @@ export const subscribeToDeviceScreen = (
     }
   };
 
-  onValue(screenRef, handleValue, (err) => {
+  const unsub = onValue(screenRef, handleValue, (err: any) => {
     console.warn(`Screen frame listener error for /devices/${cleanKey}/screen:`, err);
     onError?.(err);
   });
 
   return () => {
     isSubscribed = false;
-    off(screenRef, 'value', handleValue);
+    try {
+      unsub();
+    } catch {}
   };
 };
 
@@ -593,9 +571,14 @@ export const startParentScreenShareSession = async (
 ): Promise<WebRTCSignalingSession> => {
   const activePairingCode = normalizeCode(deviceId);
   let activeSession: ManagedWebRTCSession | null = null;
+  let stopTimer: any = null;
   let isCleanedUp = false;
 
   const initConnection = async () => {
+    if (stopTimer) {
+      clearTimeout(stopTimer);
+      stopTimer = null;
+    }
     activeSession?.cleanup();
     activeSession = null;
     if (isCleanedUp) return;
@@ -632,10 +615,16 @@ export const startParentScreenShareSession = async (
     cleanup: () => {
       if (isCleanedUp) return;
       isCleanedUp = true;
+      if (stopTimer) {
+        clearTimeout(stopTimer);
+        stopTimer = null;
+      }
       activeSession?.cleanup();
       activeSession = null;
       sendCmd(activePairingCode, 'stopScreenShare', { parentUid, childId }).catch(() => {});
-      stopStreamNode(activePairingCode).catch(() => {});
+      stopTimer = setTimeout(() => {
+        stopStreamNode(activePairingCode).catch(() => {});
+      }, 800);
     },
   };
 };

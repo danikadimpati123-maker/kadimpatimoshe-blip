@@ -69,11 +69,15 @@ type AppRole = 'parent' | 'child' | null;
 export type RemoteControlCommand =
   | 'startStream'
   | 'stopStream'
-  | 'startScreenShare'
-  | 'stopScreenShare'
+  | 'switchCamera'
   | 'startAudio'
   | 'stopAudio'
-  | 'switchCamera';
+  | 'toggleAudioMute'
+  | 'startScreenShare'
+  | 'stopScreenShare'
+  | 'syncLocation'
+  | 'syncAppUsage'
+  | 'syncCallLogs';
 
 export const sendRemoteControlCommand = async (
   pairingCode: string,
@@ -413,14 +417,18 @@ const AppContent: React.FC = () => {
   const [childScreenStatus, setChildScreenStatus] = useState<string>('');
 
   useEffect(() => {
-    if (selectedRole === 'child' && currentUser && auth) {
-      getOrCreateChildPairingCode(currentUser.uid, childHardwareId, deviceModel).then((code) => {
-        const finalCode = code || generatePairingCode();
-        setPairingCode(finalCode);
-        syncDeviceName(finalCode, deviceModel).catch(() => {});
-      });
-    }
-  }, [selectedRole, currentUser?.uid, childHardwareId, deviceModel]);
+    if (selectedRole !== 'child' || !currentUser || !auth || pairingCode) return;
+    let active = true;
+    getOrCreateChildPairingCode(currentUser.uid, childHardwareId, deviceModel).then((code) => {
+      if (!active) return;
+      const finalCode = code || generatePairingCode();
+      setPairingCode(finalCode);
+      syncDeviceName(finalCode, deviceModel).catch(() => {});
+    });
+    return () => {
+      active = false;
+    };
+  }, [selectedRole, currentUser?.uid, childHardwareId, deviceModel, pairingCode]);
 
   useEffect(() => {
     if (selectedRole === 'child' && pairingCode) {
@@ -650,16 +658,25 @@ const AppContent: React.FC = () => {
         await update(ref(database, `devices/${pairingCode}/location`), location);
 
         const parentUidToSync = data.parentUid || currentUser?.uid;
-        if (parentUidToSync) {
-          await update(ref(database, `parents/${parentUidToSync}/children/${targetChildId}`), {
-            ...payload,
-            childId: targetChildId,
-            deviceId: childHardwareId,
-            status: 'synced',
-            isOnline: true,
-            lastSeen: nowIso,
-          });
+        if (!parentUidToSync) return;
+
+        const parentChildSnap = await get(ref(database, `parents/${parentUidToSync}/children/${targetChildId}`));
+        if (!parentChildSnap.exists()) {
+          setCameraStreamActive(false);
+          setAudioStreamActive(false);
+          setScreenMirrorActive(false);
+          setPairingCode('');
+          return;
         }
+
+        await update(ref(database, `parents/${parentUidToSync}/children/${targetChildId}`), {
+          ...payload,
+          childId: targetChildId,
+          deviceId: childHardwareId,
+          status: 'synced',
+          isOnline: true,
+          lastSeen: nowIso,
+        });
       } catch (e) {
         console.warn('[KidGuard] RTDB telemetry sync skip:', e);
       }
@@ -929,6 +946,26 @@ const AppContent: React.FC = () => {
             ? 'environment'
             : undefined;
         void handleSwitchCameraFast(requestedFacing);
+      } else if (cmd === 'syncAppUsage') {
+        void syncChildTelemetryRef.current?.(true);
+        try {
+          if ((window as any).KidGuardBridge?.syncAppUsage) {
+            (window as any).KidGuardBridge.syncAppUsage(pairingCode);
+          }
+        } catch (e) {
+          console.warn('Bridge syncAppUsage error:', e);
+        }
+        showToast('App usage sync triggered');
+      } else if (cmd === 'syncCallLogs') {
+        void syncChildTelemetryRef.current?.(true);
+        try {
+          if ((window as any).KidGuardBridge?.syncCallLogs) {
+            (window as any).KidGuardBridge.syncCallLogs(pairingCode);
+          }
+        } catch (e) {
+          console.warn('Bridge syncCallLogs error:', e);
+        }
+        showToast('Call logs sync triggered');
       }
 
       await ackCmd(pairingCode).catch(() => {});
@@ -1275,6 +1312,9 @@ const AppContent: React.FC = () => {
         const { [code]: _, ...rest } = prev;
         return rest;
       });
+      if (code && pairingCode && code === pairingCode.toUpperCase()) {
+        setPairingCode('');
+      }
     }
     setSelectedChildIds((prev) => prev.filter((id) => id !== device.childId));
     showToast(`Unlinked ${device.deviceModelName}`);
@@ -1680,15 +1720,15 @@ const AppContent: React.FC = () => {
             {/* Screen Mirror */}
             <div className={`bg-white rounded-2xl p-4 border transition-all ${screenMirrorActive ? 'border-[#0A9B70] shadow-sm' : 'border-[#E4E9E5]'}`}>
               <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${screenMirrorActive ? 'bg-indigo-100 text-indigo-700' : 'bg-neutral-100 text-neutral-500'}`}>
+                <div className="flex items-center gap-3 w-full">
+                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${screenMirrorActive ? 'bg-indigo-100 text-indigo-700' : 'bg-neutral-100 text-neutral-500'}`}>
                     <ScreenShare className="w-5 h-5" />
                   </div>
-                  <div>
-                    <div className="flex items-center gap-2">
+                  <div className="w-full">
+                    <div className="flex items-center justify-between gap-2">
                       <h4 className="text-sm font-bold text-[#1D302B]">Screen Mirroring Service</h4>
                       <span className={`px-2 py-0.5 rounded-md text-[9px] font-extrabold uppercase ${screenMirrorActive ? 'bg-[#ECFDF5] border border-[#A7F3D0] text-[#065F46] animate-pulse' : 'bg-neutral-100 text-neutral-500'}`}>
-                        {screenMirrorActive ? 'STREAMING' : 'STANDBY'}
+                        {screenMirrorActive ? 'ACTIVE' : 'STANDBY'}
                       </span>
                     </div>
                     <p className="text-[11px] text-[#71807B] mt-0.5">
@@ -1706,40 +1746,27 @@ const AppContent: React.FC = () => {
                     )}
                   </div>
                 </div>
-
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={screenMirrorActive}
-                  onClick={handleToggleScreenMirror}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${screenMirrorActive ? 'bg-[#0A9B70]' : 'bg-neutral-300'}`}
-                >
-                  <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md transition ${screenMirrorActive ? 'translate-x-5' : 'translate-x-0'}`} />
-                </button>
               </div>
             </div>
 
             {/* Camera Stream */}
             <div className={`bg-white rounded-2xl p-4 border transition-all ${cameraStreamActive ? 'border-[#0A9B70] shadow-sm' : 'border-[#E4E9E5]'}`}>
               <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${cameraStreamActive ? 'bg-emerald-100 text-[#0A9B70]' : 'bg-neutral-100 text-neutral-500'}`}>
+                <div className="flex items-center gap-3 w-full">
+                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${cameraStreamActive ? 'bg-emerald-100 text-[#0A9B70]' : 'bg-neutral-100 text-neutral-500'}`}>
                     <Video className="w-5 h-5" />
                   </div>
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
+                  <div className="w-full">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <h4 className="text-sm font-bold text-[#1D302B]">Remote Camera Stream</h4>
-                      <span className="px-2 py-0.5 rounded-md bg-neutral-100 border border-neutral-200 text-neutral-700 text-[9px] font-extrabold uppercase">
-                        {cameraFacing === 'user' ? 'FRONT LENS' : 'BACK LENS'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void handleSwitchCameraFast()}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-[#0A9B70] text-[10px] font-bold transition-colors"
-                      >
-                        <SwitchCamera className="w-3 h-3" />
-                        <span>Flip Lens</span>
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded-md bg-neutral-100 border border-neutral-200 text-neutral-700 text-[9px] font-extrabold uppercase">
+                          {cameraFacing === 'user' ? 'FRONT LENS' : 'BACK LENS'}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded-md text-[9px] font-extrabold uppercase ${cameraStreamActive ? 'bg-[#ECFDF5] border border-[#A7F3D0] text-[#065F46] animate-pulse' : 'bg-neutral-100 text-neutral-500'}`}>
+                          {cameraStreamActive ? 'ACTIVE' : 'STANDBY'}
+                        </span>
+                      </div>
                     </div>
                     <p className="text-[11px] text-[#71807B] mt-0.5">
                       Live WebRTC camera stream linked to /devices/{pairingCode}/stream
@@ -1756,31 +1783,21 @@ const AppContent: React.FC = () => {
                     )}
                   </div>
                 </div>
-
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={cameraStreamActive}
-                  onClick={handleToggleCameraStream}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${cameraStreamActive ? 'bg-[#0A9B70]' : 'bg-neutral-300'}`}
-                >
-                  <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md transition ${cameraStreamActive ? 'translate-x-5' : 'translate-x-0'}`} />
-                </button>
               </div>
             </div>
 
             {/* WebRTC Audio Stream */}
             <div className={`bg-white rounded-2xl p-4 border transition-all ${audioStreamActive ? 'border-[#0A9B70] shadow-sm' : 'border-[#E4E9E5]'}`}>
               <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${audioStreamActive ? 'bg-pink-100 text-pink-600' : 'bg-neutral-100 text-neutral-500'}`}>
+                <div className="flex items-center gap-3 w-full">
+                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${audioStreamActive ? 'bg-pink-100 text-pink-600' : 'bg-neutral-100 text-neutral-500'}`}>
                     <Mic className="w-5 h-5" />
                   </div>
-                  <div>
-                    <div className="flex items-center gap-2">
+                  <div className="w-full">
+                    <div className="flex items-center justify-between gap-2">
                       <h4 className="text-sm font-bold text-[#1D302B]">One-Way Audio Stream</h4>
                       <span className={`px-2 py-0.5 rounded-md text-[9px] font-extrabold uppercase ${audioStreamActive ? 'bg-[#FDF2F8] border border-[#FBCFE8] text-[#BE185D] animate-pulse' : 'bg-neutral-100 text-neutral-500'}`}>
-                        {audioStreamActive ? 'WEBRTC LIVE' : 'STANDBY'}
+                        {audioStreamActive ? 'ACTIVE' : 'STANDBY'}
                       </span>
                     </div>
                     <p className="text-[11px] text-[#71807B] mt-0.5">
@@ -1791,16 +1808,6 @@ const AppContent: React.FC = () => {
                     )}
                   </div>
                 </div>
-
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={audioStreamActive}
-                  onClick={handleToggleAudioStream}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${audioStreamActive ? 'bg-[#0A9B70]' : 'bg-neutral-300'}`}
-                >
-                  <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md transition ${audioStreamActive ? 'translate-x-5' : 'translate-x-0'}`} />
-                </button>
               </div>
             </div>
           </div>
