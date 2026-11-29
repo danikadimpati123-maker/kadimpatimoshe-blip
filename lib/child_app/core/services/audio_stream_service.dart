@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'rtdb_client_service.dart';
@@ -98,9 +100,6 @@ class AudioStreamService {
     }
   }
 
-  StreamSubscription<DatabaseEvent>? _signalingSubscription;
-  StreamSubscription<DatabaseEvent>? _iceSubscription;
-
   void _startAudioSignaling(String pairingCode) {
     _signalingSubscription?.cancel();
     _iceSubscription?.cancel();
@@ -121,7 +120,7 @@ class AudioStreamService {
         if (offer != null && answer == null) {
           final sdp = offer['sdp'] as String?;
           final type = offer['type'] as String? ?? 'offer';
-          
+
           if (sdp != null && _peerConnection?.signalingState == RTCSignalingState.RTCSignalingStateStable) {
             try {
               await _peerConnection!.setRemoteDescription(RTCSessionDescription(sdp, type));
