@@ -1,7 +1,6 @@
 package com.kidguard.child.service
 
 import android.app.Notification
-import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -37,7 +36,7 @@ class WebRTCSignalingService : Service() {
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var videoTrack: VideoTrack? = null
     private var audioTrack: AudioTrack? = null
-    
+
     private val db = FirebaseDatabase.getInstance("https://kidguard-3b499-default-rtdb.asia-southeast1.firebasedatabase.app").reference
     private val executor = Executors.newSingleThreadExecutor()
     private var deviceCode: String = ""
@@ -49,7 +48,7 @@ class WebRTCSignalingService : Service() {
         super.onCreate()
         val prefs = getSharedPreferences("kidguard_prefs", Context.MODE_PRIVATE)
         deviceCode = prefs.getString("pairing_code", "") ?: ""
-        
+
         initializePeerConnectionFactory()
     }
 
@@ -65,7 +64,7 @@ class WebRTCSignalingService : Service() {
         val facing = intent?.getStringExtra(EXTRA_FACING) ?: "back"
 
         startForegroundService()
-        
+
         if (deviceCode.isNotBlank()) {
             startStreaming(currentType, facing)
         } else {
@@ -79,7 +78,7 @@ class WebRTCSignalingService : Service() {
     private fun startForegroundService() {
         val channelId = if (currentType == "camera") KidGuardApplication.CHANNEL_PROTECTION else KidGuardApplication.CHANNEL_MEDIA_PROJECTION
         val title = if (currentType == "camera") "Camera Stream Active" else "Screen Mirroring Active"
-        
+
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle(title)
             .setContentText("Safe connection established with parent console")
@@ -119,7 +118,7 @@ class WebRTCSignalingService : Service() {
         executor.execute {
             // Ensure previous resources are cleaned before starting a new stream (e.g. lens switch)
             stopStreaming()
-            
+
             setupPeerConnection()
             if (type == "camera") {
                 setupCameraStream(facing)
@@ -168,33 +167,40 @@ class WebRTCSignalingService : Service() {
     }
 
     private fun setupCameraStream(facing: String) {
+        val factory = peerConnectionFactory ?: return
+        val connection = peerConnection ?: return
         surfaceTextureHelper = SurfaceTextureHelper.create("CaptureThread", null)
-        videoCapturer = createVideoCapturer(facing)
-        
-        val videoSource = peerConnectionFactory?.createVideoSource(false)
-        videoCapturer?.initialize(surfaceTextureHelper, this, videoSource?.capturerObserver)
-        videoCapturer?.startCapture(1280, 720, 24)
+        val capturer = createVideoCapturer(facing) ?: run {
+            Log.e(TAG, "No camera capturer is available")
+            return
+        }
+        videoCapturer = capturer
+
+        val videoSource = factory.createVideoSource(false)
+        capturer.initialize(surfaceTextureHelper, this, videoSource.capturerObserver)
+        capturer.startCapture(1280, 720, 24)
         Log.d(TAG, "Camera capturer started")
 
-        videoTrack = peerConnectionFactory?.createVideoTrack("VIDEO_TRACK_ID", videoSource)
-        peerConnection?.addTrack(videoTrack)
+        videoTrack = factory.createVideoTrack("VIDEO_TRACK_ID", videoSource)
+        connection.addTrack(videoTrack, listOf("kidguard-stream"))
 
-        val audioSource = peerConnectionFactory?.createAudioSource(MediaConstraints())
-        audioTrack = peerConnectionFactory?.createAudioTrack("AUDIO_TRACK_ID", audioSource)
-        peerConnection?.addTrack(audioTrack)
+        val audioSource = factory.createAudioSource(MediaConstraints())
+        audioTrack = factory.createAudioTrack("AUDIO_TRACK_ID", audioSource)
+        connection.addTrack(audioTrack, listOf("kidguard-stream"))
     }
 
     private fun createVideoCapturer(facing: String): VideoCapturer? {
         val enumerator = Camera2Enumerator(this)
         val deviceNames = enumerator.deviceNames
-        for (deviceName in deviceNames) {
+        for (index in deviceNames.indices) {
+            val deviceName = deviceNames[index]
             if (facing == "front" && enumerator.isFrontFacing(deviceName)) {
                 return enumerator.createCapturer(deviceName, null)
             } else if (facing == "back" && enumerator.isBackFacing(deviceName)) {
                 return enumerator.createCapturer(deviceName, null)
             }
         }
-        return enumerator.createCapturer(deviceNames.firstOrNull(), null)
+        return if (deviceNames.isNotEmpty()) enumerator.createCapturer(deviceNames[0], null) else null
     }
 
     private fun startSignalingListener() {
@@ -204,8 +210,8 @@ class WebRTCSignalingService : Service() {
             override fun onDataChange(snapshot: DataSnapshot) {
                 val sdp = snapshot.child("sdp").getValue(String::class.java) ?: return
                 val type = snapshot.child("type").getValue(String::class.java) ?: "offer"
-                
-                if (peerConnection?.signalingState() == PeerConnection.SignalingState.STABLE || 
+
+                if (peerConnection?.signalingState() == PeerConnection.SignalingState.STABLE ||
                     peerConnection?.signalingState() == PeerConnection.SignalingState.HAVE_LOCAL_OFFER) {
                     handleOffer(sdp)
                 }
@@ -219,7 +225,7 @@ class WebRTCSignalingService : Service() {
                 val sdp = candMap["candidate"] as? String ?: return
                 val sdpMid = candMap["sdpMid"] as? String ?: return
                 val sdpMLineIndex = (candMap["sdpMLineIndex"] as? Long)?.toInt() ?: 0
-                
+
                 peerConnection?.addIceCandidate(IceCandidate(sdpMid, sdpMLineIndex, sdp))
             }
             override fun onChildChanged(snapshot: DataSnapshot, previousChildName: String?) {}
@@ -252,20 +258,20 @@ class WebRTCSignalingService : Service() {
                         Log.d(TAG, "Set local description success, uploading answer...")
                         uploadAnswer(sdp)
                     }
-                    override fun onSetFailure(error: String?) {
+                    override fun onSetFailure(error: String) {
                         Log.e(TAG, "Set Local Description Failed: $error")
                     }
-                    override fun onCreateSuccess(p0: SessionDescription?) {}
-                    override fun onCreateFailure(p0: String?) {}
+                    override fun onCreateSuccess(sdp: SessionDescription) {}
+                    override fun onCreateFailure(error: String) {}
                 }, sdp)
             }
 
-            override fun onCreateFailure(error: String?) {
+            override fun onCreateFailure(error: String) {
                 Log.e(TAG, "Create Answer Failed: $error")
             }
 
             override fun onSetSuccess() {}
-            override fun onSetFailure(error: String?) {}
+            override fun onSetFailure(error: String) {}
         }, constraints)
     }
 
@@ -275,7 +281,7 @@ class WebRTCSignalingService : Service() {
             "sdp" to sdp.description,
             "timestamp" to System.currentTimeMillis()
         )
-        
+
         db.child("devices/$deviceCode/stream/answer").setValue(answer)
             .addOnSuccessListener {
                 Log.d(TAG, "Answer successfully uploaded to Firebase RTDB")
@@ -290,19 +296,19 @@ class WebRTCSignalingService : Service() {
             videoCapturer?.stopCapture()
             videoCapturer?.dispose()
             videoCapturer = null
-            
+
             surfaceTextureHelper?.dispose()
             surfaceTextureHelper = null
-            
+
             peerConnection?.close()
             peerConnection = null
-            
+
             peerConnectionFactory?.dispose()
             peerConnectionFactory = null
-            
+
             // Re-initialize factory for next use if needed
             initializePeerConnectionFactory()
-            
+
             // Update status in RTDB
             if (deviceCode.isNotBlank()) {
                 db.child("devices/$deviceCode/stream/status").setValue("stopped")

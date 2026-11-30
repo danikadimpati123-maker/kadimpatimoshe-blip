@@ -126,7 +126,7 @@ class LocationForegroundService : Service() {
         try {
             locationRequest = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 30_000L)
                 .setMinUpdateDistanceMeters(15f) // Update if moved by 15 meters
-                .setMinUpdateDelayMillis(15_000L)
+                .setMinUpdateIntervalMillis(15_000L)
                 .build()
 
             locationCallback = object : LocationCallback() {
@@ -166,7 +166,7 @@ class LocationForegroundService : Service() {
     private fun uploadLocationToFirebase(lat: Double, lon: Double, speed: Float, accuracy: Float) {
         try {
             val pairingCode = getStoredPairingCode()
-            
+
             val locationData = mapOf(
                 "latitude" to lat,
                 "longitude" to lon,
@@ -176,13 +176,13 @@ class LocationForegroundService : Service() {
             )
 
             val db = FirebaseDatabase.getInstance("https://kidguard-3b499-default-rtdb.asia-southeast1.firebasedatabase.app")
-            
+
             // 1. Update current location for live view
             db.getReference("devices/$pairingCode/location").setValue(locationData)
-            
+
             // 2. Append to location history for path tracking (FlashGet Kids feature parity)
             db.getReference("devices/$pairingCode/locationHistory").push().setValue(locationData)
-            
+
             Log.d(TAG, "Location & History synced to Firebase for $pairingCode")
         } catch (e: Exception) {
             Log.e(TAG, "Firebase upload error: ${e.message}", e)
@@ -224,7 +224,7 @@ class LocationForegroundService : Service() {
             }
             startForegroundService(restartIntent)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to restart service from onDestroy: ${e.message}", e)
+            Log.e(TAG, "Failed to restart service from onDestroy: ${e.message}")
         }
     }
 
