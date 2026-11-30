@@ -25,6 +25,7 @@ import {
   ScreenFrameData,
   WebRTCSignalingSession 
 } from '../services/webrtc';
+import { sendCmd } from '../services/firebase';
 
 interface ScreenMirrorViewProps {
   devices: ParentChildDevice[];
@@ -122,7 +123,7 @@ export const ScreenMirrorView: React.FC<ScreenMirrorViewProps> = ({
           setConnectionState('connected');
           setStreamSource('rtdb');
           setScreenData(prev => {
-            if (JSON.stringify(prev) === JSON.stringify(data)) return prev;
+            if (prev?.frame === data.frame && prev?.status === data.status && prev?.activeApp === data.activeApp) return prev;
             return data;
           });
           setLastFrameTime(prev => {
@@ -225,6 +226,7 @@ export const ScreenMirrorView: React.FC<ScreenMirrorViewProps> = ({
             command: 'startScreenShare',
             commandId: `cmd_${Date.now()}`,
           });
+          await sendCmd(pairingCode, 'startScreenShare', { parentUid }).catch(() => {});
         } else {
           await updateDeviceScreen(pairingCode, {
             status: 'standby',
@@ -232,6 +234,7 @@ export const ScreenMirrorView: React.FC<ScreenMirrorViewProps> = ({
             command: 'stopScreenShare',
             commandId: `cmd_${Date.now()}`,
           });
+          await sendCmd(pairingCode, 'stopScreenShare', { parentUid }).catch(() => {});
         }
       } catch (err) {
         console.warn('Error syncing screen mirror state to RTDB:', err);
@@ -242,7 +245,7 @@ export const ScreenMirrorView: React.FC<ScreenMirrorViewProps> = ({
       setStatusMessage('Requesting screen mirror feed from child device…');
       startStreamListening();
     }
-  }, [pairingCode, startStreamListening]);
+  }, [pairingCode, startStreamListening, parentUid]);
 
   // Snapshot Capture handler
   const handleTakeSnapshot = useCallback(() => {
@@ -274,15 +277,24 @@ export const ScreenMirrorView: React.FC<ScreenMirrorViewProps> = ({
     }
   }, [modelName, screenData]);
 
+  // Synchronize fullscreen state with browser controls / Esc key
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+    };
+  }, []);
+
   // Fullscreen toggle
   const toggleFullscreen = () => {
     if (!containerRef.current) return;
     if (!document.fullscreenElement) {
       containerRef.current.requestFullscreen().catch(() => {});
-      setIsFullscreen(true);
     } else {
       document.exitFullscreen().catch(() => {});
-      setIsFullscreen(false);
     }
   };
 
@@ -445,6 +457,9 @@ export const ScreenMirrorView: React.FC<ScreenMirrorViewProps> = ({
                   autoPlay
                   playsInline
                   muted
+                  onLoadedMetadata={() => {
+                    videoRef.current?.play().catch(() => {});
+                  }}
                   className={`absolute inset-0 w-full h-full object-contain bg-black transition-opacity duration-300 ${
                     streamSource === 'webrtc' && isLiveStreamActive ? 'opacity-100 z-10' : 'opacity-0 pointer-events-none'
                   }`}

@@ -1220,6 +1220,7 @@ const AppContent: React.FC = () => {
   };
 
   const handleToggleScreenMirror = () => {
+    if (!pairingCode) return;
     const next = !screenMirrorActive;
     setScreenMirrorActive(next);
     showToast(next ? 'Screen Mirroring started' : 'Screen Mirroring stopped');
@@ -1234,6 +1235,7 @@ const AppContent: React.FC = () => {
   };
 
   const handleToggleCameraStream = () => {
+    if (!pairingCode) return;
     const next = !cameraStreamActive;
     setCameraStreamActive(next);
     showToast(next ? 'Remote Camera Stream active' : 'Remote Camera Stream stopped');
@@ -1247,6 +1249,7 @@ const AppContent: React.FC = () => {
   };
 
   const handleToggleAudioStream = () => {
+    if (!pairingCode) return;
     const next = !audioStreamActive;
     setAudioStreamActive(next);
     showToast(next ? 'Starting WebRTC Audio Stream...' : 'Stopping WebRTC Audio Stream');

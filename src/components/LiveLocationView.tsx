@@ -64,7 +64,12 @@ export const LiveLocationView: React.FC<LiveLocationViewProps> = ({
       (location) => {
         if (location && typeof location.latitude === 'number' && typeof location.longitude === 'number') {
           setLiveLocation(prev => {
-            if (JSON.stringify(prev) === JSON.stringify(location)) return prev;
+            if (
+              prev?.latitude === location.latitude &&
+              prev?.longitude === location.longitude &&
+              prev?.timestamp === location.timestamp &&
+              prev?.accuracy === location.accuracy
+            ) return prev;
             return location;
           });
           setLastRefreshed(prev => {
@@ -216,47 +221,18 @@ export const LiveLocationView: React.FC<LiveLocationViewProps> = ({
     }, 700);
   };
 
-  // Request real GPS fix from child device via Firebase RTDB control command and hardware GPS
   const handleRequestRealGpsFix = async () => {
     if (!pairingCode || !currentDevice) return;
     setIsRequestingFix(true);
-
     try {
-      // 1. Send syncLocation remote command to child device via RTDB
       await sendRemoteCommand(pairingCode, 'syncLocation', {
         parentUid: 'parent_console',
         childId: currentDevice.childId,
       });
-
-      // 2. If running on physical mobile device with geolocation permissions, acquire satellite coordinates
-      if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(
-          async (pos) => {
-            const lat = pos.coords.latitude;
-            const lon = pos.coords.longitude;
-            const acc = Math.round(pos.coords.accuracy || 10);
-            
-            await updateChildLocation(pairingCode, {
-              latitude: lat,
-              longitude: lon,
-              accuracy: acc,
-              speed: pos.coords.speed || 0,
-              timestamp: Date.now(),
-            });
-            setIsRequestingFix(false);
-          },
-          (err) => {
-            console.log('Awaiting hardware GPS fix broadcast from physical child device over RTDB:', err.message);
-            setIsRequestingFix(false);
-          },
-          { timeout: 8000, enableHighAccuracy: true }
-        );
-      } else {
-        setIsRequestingFix(false);
-      }
     } catch (e) {
       console.warn('Request GPS fix error:', e);
-      setIsRequestingFix(false);
+    } finally {
+      setTimeout(() => setIsRequestingFix(false), 1200);
     }
   };
 
@@ -511,7 +487,7 @@ export const LiveLocationView: React.FC<LiveLocationViewProps> = ({
                     <span className="block text-[10px] font-bold text-[#71807b] uppercase">SPEED</span>
                     <span className="text-neutral-700 font-semibold">
                       {liveLocation.speed !== undefined && liveLocation.speed > 0
-                        ? `${Math.round(liveLocation.speed * 3.6)} km/h`
+                        ? `${Math.round(liveLocation.speed)} km/h`
                         : 'Stationary'}
                     </span>
                   </div>
