@@ -10,7 +10,6 @@ import com.google.android.gms.location.GeofencingRequest
 import com.google.android.gms.location.LocationServices
 
 class GeofenceManager(private val context: Context) {
-
     private val geofencingClient = LocationServices.getGeofencingClient(context)
     private val tag = "GeofenceManager"
 
@@ -21,16 +20,12 @@ class GeofenceManager(private val context: Context) {
                 .setRequestId(zoneId)
                 .setCircularRegion(lat, lon, radiusMeters)
                 .setExpirationDuration(Geofence.NEVER_EXPIRE)
-                .setTransitionTypes(
-                    Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT
-                )
+                .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT)
                 .build()
-
             val request = GeofencingRequest.Builder()
                 .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER)
                 .addGeofence(geofence)
                 .build()
-
             val intent = Intent(context, GeofenceBroadcastReceiver::class.java)
             val pendingIntent = PendingIntent.getBroadcast(
                 context,
@@ -38,33 +33,24 @@ class GeofenceManager(private val context: Context) {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
             )
-
             geofencingClient.addGeofences(request, pendingIntent)
-                .addOnSuccessListener {
-                    Log.i(tag, "Successfully registered geofence zone: $zoneId")
-                }
-                .addOnFailureListener { e ->
-                    Log.e(tag, "Failed to register geofence zone $zoneId: ${e.message}")
+                .addOnSuccessListener { Log.i(tag, "Successfully registered geofence zone: $zoneId") }
+                .addOnFailureListener { failure ->
+                    Log.e(tag, "Failed to register geofence zone $zoneId: $failure")
                 }
         } catch (e: Exception) {
             Log.e(tag, "Error in registerZone: ${e.message}")
         }
     }
 
-    /// Method to remove geofences by a list of zone IDs
     @SuppressLint("MissingPermission")
     fun removeZone(zoneIds: List<String>) {
         geofencingClient.removeGeofences(zoneIds)
-            .addOnSuccessListener {
-                Log.i(tag, "Successfully removed geofence zones: $zoneIds")
-            }
-            .addOnFailureListener { e ->
-                Log.e(tag, "Failed to remove geofence zones: ${e.message}")
+            .addOnSuccessListener { Log.i(tag, "Successfully removed geofence zones: $zoneIds") }
+            .addOnFailureListener { failure ->
+                Log.e(tag, "Failed to remove geofence zones: $failure")
             }
     }
 
-    /// Overload to remove a single geofence zone by ID
-    fun removeZone(zoneId: String) {
-        removeZone(listOf(zoneId))
-    }
+    fun removeZone(zoneId: String) = removeZone(listOf(zoneId))
 }

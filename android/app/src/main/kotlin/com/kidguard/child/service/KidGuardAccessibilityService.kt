@@ -14,9 +14,9 @@ import com.kidguard.child.usage.UsageStatsCollector
 import java.util.Calendar
 
 class KidGuardAccessibilityService : AccessibilityService() {
-
-    private val db: DatabaseReference =
-        FirebaseDatabase.getInstance("https://kidguard-3b499-default-rtdb.asia-southeast1.firebasedatabase.app").reference
+    private val db: DatabaseReference = FirebaseDatabase.getInstance(
+        "https://kidguard-3b499-default-rtdb.asia-southeast1.firebasedatabase.app"
+    ).reference
 
     private lateinit var usageStatsCollector: UsageStatsCollector
     private lateinit var geofenceManager: GeofenceManager
@@ -54,74 +54,75 @@ class KidGuardAccessibilityService : AccessibilityService() {
         startListeningToPolicy()
     }
 
-    private fun loadLocalPolicyCache() = runCatching {
-        val p = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        isAppLockEnabled = p.getBoolean("app_lock_enabled", false)
-        isWebFilterEnabled = p.getBoolean("web_filter_enabled", false)
-        isBedtimeEnabled = p.getBoolean("bedtime_enabled", false)
-        dailyScreenTimeLimitMs = p.getLong("screen_time_limit", 0L)
-        bedtimeStartHour = p.getInt("bedtime_start", 22)
-        bedtimeEndHour = p.getInt("bedtime_end", 6)
-        blockedAppsList = p.getStringSet("blocked_packages", emptySet()).orEmpty()
-        blockedDomains = p.getStringSet("blocked_domains", blockedDomains) ?: blockedDomains
-    }.onFailure { Log.e(TAG, "Cache load error: ${it.message}") }
+    private fun loadLocalPolicyCache() {
+        runCatching {
+            val preferences = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            isAppLockEnabled = preferences.getBoolean("app_lock_enabled", false)
+            isWebFilterEnabled = preferences.getBoolean("web_filter_enabled", false)
+            isBedtimeEnabled = preferences.getBoolean("bedtime_enabled", false)
+            dailyScreenTimeLimitMs = preferences.getLong("screen_time_limit", 0L)
+            bedtimeStartHour = preferences.getInt("bedtime_start", 22)
+            bedtimeEndHour = preferences.getInt("bedtime_end", 6)
+            blockedAppsList = preferences.getStringSet("blocked_packages", emptySet()).orEmpty()
+            blockedDomains = preferences.getStringSet("blocked_domains", blockedDomains) ?: blockedDomains
+        }.onFailure { Log.e(TAG, "Cache load error: ${it.message}") }
+    }
 
     private fun startListeningToPolicy() {
         val code = getDeviceCode()
         if (code.isBlank()) return
 
         policyListener = object : ValueEventListener {
-            override fun onDataChange(snap: DataSnapshot) = runCatching {
-                isAppLockEnabled = snap.child("appLockEnabled").getValue(Boolean::class.java) ?: false
-                isWebFilterEnabled = snap.child("webFilterEnabled").getValue(Boolean::class.java) ?: false
-                isBedtimeEnabled = snap.child("bedtimeEnabled").getValue(Boolean::class.java) ?: false
-                dailyScreenTimeLimitMs = snap.child("dailyScreenTimeLimitMs").getValue(Long::class.java) ?: 0L
-                bedtimeStartHour = snap.child("bedtimeStartHour").getValue(Int::class.java) ?: 22
-                bedtimeEndHour = snap.child("bedtimeEndHour").getValue(Int::class.java) ?: 6
-                blockedAppsList = parseSet(snap.child("blockedApps"))
-                if (snap.child("blockedDomains").exists()) blockedDomains = parseSet(snap.child("blockedDomains"))
+            override fun onDataChange(snap: DataSnapshot) {
+                runCatching {
+                    isAppLockEnabled = snap.child("appLockEnabled").getValue(Boolean::class.java) ?: false
+                    isWebFilterEnabled = snap.child("webFilterEnabled").getValue(Boolean::class.java) ?: false
+                    isBedtimeEnabled = snap.child("bedtimeEnabled").getValue(Boolean::class.java) ?: false
+                    dailyScreenTimeLimitMs = snap.child("dailyScreenTimeLimitMs").getValue(Long::class.java) ?: 0L
+                    bedtimeStartHour = snap.child("bedtimeStartHour").getValue(Int::class.java) ?: 22
+                    bedtimeEndHour = snap.child("bedtimeEndHour").getValue(Int::class.java) ?: 6
+                    blockedAppsList = parseSet(snap.child("blockedApps"))
+                    if (snap.child("blockedDomains").exists()) blockedDomains = parseSet(snap.child("blockedDomains"))
 
-                val keywords = parseSet(snap.child("watchKeywords")).ifEmpty {
-                    setOf("suicide", "drugs", "porn", "weapon", "meet me")
-                }
+                    val keywords = parseSet(snap.child("watchKeywords")).ifEmpty {
+                        setOf("suicide", "drugs", "porn", "weapon", "meet me")
+                    }
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                        .putBoolean("app_lock_enabled", isAppLockEnabled)
+                        .putBoolean("web_filter_enabled", isWebFilterEnabled)
+                        .putBoolean("bedtime_enabled", isBedtimeEnabled)
+                        .putLong("screen_time_limit", dailyScreenTimeLimitMs)
+                        .putBoolean("keyword_alerts_enabled", snap.child("keywordAlertsEnabled").getValue(Boolean::class.java) ?: true)
+                        .putStringSet("watch_keywords", keywords)
+                        .putInt("bedtime_start", bedtimeStartHour)
+                        .putInt("bedtime_end", bedtimeEndHour)
+                        .putStringSet("blocked_packages", blockedAppsList)
+                        .putStringSet("blocked_domains", blockedDomains)
+                        .apply()
+                    if (snap.child("safeZones").exists()) syncGeofences(snap.child("safeZones"))
+                }.onFailure { Log.e(TAG, "Policy parse error: ${it.message}") }
+            }
 
-                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                    .putBoolean("app_lock_enabled", isAppLockEnabled)
-                    .putBoolean("web_filter_enabled", isWebFilterEnabled)
-                    .putBoolean("bedtime_enabled", isBedtimeEnabled)
-                    .putLong("screen_time_limit", dailyScreenTimeLimitMs)
-                    .putBoolean("keyword_alerts_enabled", snap.child("keywordAlertsEnabled").getValue(Boolean::class.java) ?: true)
-                    .putStringSet("watch_keywords", keywords)
-                    .putInt("bedtime_start", bedtimeStartHour)
-                    .putInt("bedtime_end", bedtimeEndHour)
-                    .putStringSet("blocked_packages", blockedAppsList)
-                    .putStringSet("blocked_domains", blockedDomains)
-                    .apply()
-
-                if (snap.child("safeZones").exists()) syncGeofences(snap.child("safeZones"))
-            }.onFailure { Log.e(TAG, "Policy parse error: ${it.message}") }.let {}
-
-            override fun onCancelled(error: DatabaseError) = Log.e(TAG, "Policy cancelled: ${error.message}")
+            override fun onCancelled(error: DatabaseError) {
+                Log.e(TAG, "Policy cancelled: ${error.message}")
+            }
         }
 
         db.child("devices/$code/policy").addValueEventListener(policyListener!!)
-
         val presence = db.child("devices/$code/presence")
         presence.child("online").setValue(true)
         presence.child("online").onDisconnect().setValue(false)
         presence.child("lastSeen").setValue(ServerValue.TIMESTAMP)
         presence.child("lastSeen").onDisconnect().setValue(ServerValue.TIMESTAMP)
-
         startListeningToControlCommands(code)
     }
 
     private fun startListeningToControlCommands(code: String) {
         controlListener = object : ValueEventListener {
             override fun onDataChange(snap: DataSnapshot) {
-                val cmd = snap.child("command").getValue(String::class.java) ?: return
+                val command = snap.child("command").getValue(String::class.java) ?: return
                 if (snap.child("acknowledged").getValue(Boolean::class.java) == true) return
-
-                when (cmd) {
+                when (command) {
                     "startStream" -> startWebRTCService("camera", snap.child("cameraFacing").getValue(String::class.java) ?: "back")
                     "startScreenShare" -> startWebRTCService("screen")
                     "stopStream", "stopScreenShare" -> stopWebRTCService()
@@ -130,7 +131,9 @@ class KidGuardAccessibilityService : AccessibilityService() {
                 db.child("devices/$code/control/acknowledged").setValue(true)
             }
 
-            override fun onCancelled(error: DatabaseError) = Log.e(TAG, "Control cancelled: ${error.message}")
+            override fun onCancelled(error: DatabaseError) {
+                Log.e(TAG, "Control cancelled: ${error.message}")
+            }
         }
         db.child("devices/$code/control").addValueEventListener(controlListener!!)
     }
@@ -148,23 +151,22 @@ class KidGuardAccessibilityService : AccessibilityService() {
         startService(Intent(this, WebRTCSignalingService::class.java).apply { action = WebRTCSignalingService.ACTION_STOP })
     }
 
-    private fun parseSet(snap: DataSnapshot): Set<String> = when (val v = snap.value) {
-        is Map<*, *> -> v.keys.map { it.toString() }.toSet()
-        is List<*> -> v.mapNotNull { it?.toString() }.toSet()
+    private fun parseSet(snapshot: DataSnapshot): Set<String> = when (val value = snapshot.value) {
+        is Map<*, *> -> value.keys.map { it.toString() }.toSet()
+        is List<*> -> value.mapNotNull { it?.toString() }.toSet()
         else -> emptySet()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val pkg = event?.packageName?.toString() ?: return
+        val packageName = event?.packageName?.toString() ?: return
         val type = event.eventType
-
-        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) handleAppBlocking(pkg)
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) handleAppBlocking(packageName)
 
         if (isWebFilterEnabled && type in listOf(
                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
                 AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-            ) && listOf("com.android.chrome", "org.mozilla.firefox", "com.microsoft.emmx", "com.opera.browser").any(pkg::startsWith)
+            ) && listOf("com.android.chrome", "org.mozilla.firefox", "com.microsoft.emmx", "com.opera.browser").any(packageName::startsWith)
         ) {
             scanNodes(rootInActiveWindow) { text ->
                 if (blockedDomains.any { text.contains(it.lowercase()) }) {
@@ -175,26 +177,25 @@ class KidGuardAccessibilityService : AccessibilityService() {
             }
         }
 
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (prefs.getBoolean("keyword_alerts_enabled", true) && type in listOf(
+        val preferences = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (preferences.getBoolean("keyword_alerts_enabled", true) && type in listOf(
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
                 AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
             )
         ) {
-            val words = prefs.getStringSet("watch_keywords", emptySet()).orEmpty()
+            val words = preferences.getStringSet("watch_keywords", emptySet()).orEmpty()
             if (words.isNotEmpty()) {
                 scanNodes(rootInActiveWindow) { text ->
                     val now = System.currentTimeMillis()
                     if (alertTimestamps.size > 100) alertTimestamps.clear()
                     words.forEach { raw ->
-                        val w = raw.trim()
-                        val key = w.lowercase()
-                        if (w.isNotEmpty() &&
-                            now - (alertTimestamps[key] ?: 0L) >= COOLDOWN_MS &&
-                            Regex("\\b${Regex.escape(w)}\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+                        val word = raw.trim()
+                        val key = word.lowercase()
+                        if (word.isNotEmpty() && now - (alertTimestamps[key] ?: 0L) >= COOLDOWN_MS &&
+                            Regex("\\b${Regex.escape(word)}\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
                         ) {
                             alertTimestamps[key] = now
-                            reportKeywordMatch(w, text)
+                            reportKeywordMatch(word, text)
                         }
                     }
                     false
@@ -208,7 +209,7 @@ class KidGuardAccessibilityService : AccessibilityService() {
         runCatching {
             val text = (node.text?.toString() ?: node.contentDescription?.toString() ?: "").lowercase()
             if (text.isNotBlank() && stopOnMatch(text)) return
-            for (i in 0 until node.childCount) scanNodes(node.getChild(i), stopOnMatch)
+            for (index in 0 until node.childCount) scanNodes(node.getChild(index), stopOnMatch)
         }
     }
 
@@ -220,47 +221,54 @@ class KidGuardAccessibilityService : AccessibilityService() {
         )
     }
 
-    private fun syncGeofences(snap: DataSnapshot) {
-        for (z in snap.children) {
-            val id = z.key ?: continue
-            val lat = z.child("lat").getValue(Double::class.java) ?: continue
-            val lon = z.child("lon").getValue(Double::class.java) ?: continue
-            val radius = z.child("radiusMeters").getValue(Float::class.java) ?: 200f
+    private fun syncGeofences(snapshot: DataSnapshot) {
+        for (zone in snapshot.children) {
+            val id = zone.key ?: continue
+            val lat = zone.child("lat").getValue(Double::class.java) ?: continue
+            val lon = zone.child("lon").getValue(Double::class.java) ?: continue
+            val radius = zone.child("radiusMeters").getValue(Float::class.java) ?: 200f
             geofenceManager.registerZone(id, lat, lon, radius)
         }
     }
 
-    private fun handleAppBlocking(pkg: String) {
-        if (pkg.isBlank() || pkg == packageName || pkg.contains("launcher", true) || pkg.contains("systemui", true) ||
-            pkg in setOf("android", "com.google.android.packageinstaller", "com.android.settings")
+    private fun handleAppBlocking(packageName: String) {
+        if (packageName.isBlank() || packageName == this.packageName || packageName.contains("launcher", true) || packageName.contains("systemui", true) ||
+            packageName in setOf("android", "com.google.android.packageinstaller", "com.android.settings")
         ) return
 
         when {
-            isAppLockEnabled && blockedAppsList.contains(pkg) -> {
-                launchHomeScreen(); broadcastBlockedEvent(pkg, "app_lock")
+            isAppLockEnabled && blockedAppsList.contains(packageName) -> {
+                launchHomeScreen(); broadcastBlockedEvent(packageName, "app_lock")
             }
             dailyScreenTimeLimitMs > 0 && usageStatsCollector.isDailyLimitExceeded(dailyScreenTimeLimitMs) -> {
-                launchHomeScreen(); broadcastBlockedEvent(pkg, "screen_time_limit")
+                launchHomeScreen(); broadcastBlockedEvent(packageName, "screen_time_limit")
             }
             isBedtimeEnabled && isBedtimeActive() -> {
-                launchHomeScreen(); broadcastBlockedEvent(pkg, "bedtime")
+                launchHomeScreen(); broadcastBlockedEvent(packageName, "bedtime")
             }
         }
     }
 
     private fun isBedtimeActive(): Boolean {
-        val cal = Calendar.getInstance()
-        val now = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val calendar = Calendar.getInstance()
+        val now = calendar.get(Calendar.HOUR_OF_DAY) * 60 + calendar.get(Calendar.MINUTE)
         val start = bedtimeStartHour * 60
         val end = bedtimeEndHour * 60
         return if (start > end) now >= start || now <= end else now in start..end
     }
 
-    private fun broadcastBlockedEvent(pkg: String, reason: String) = runCatching {
-        sendBroadcast(Intent(ACTION_APP_BLOCKED).setPackage(packageName).putExtra(EXTRA_BLOCKED_PACKAGE, pkg).putExtra("reason", reason))
-    }.onFailure { Log.e(TAG, "Broadcast error: ${it.message}") }.let {}
+    private fun broadcastBlockedEvent(packageName: String, reason: String) {
+        runCatching {
+            sendBroadcast(
+                Intent(ACTION_APP_BLOCKED).setPackage(this.packageName)
+                    .putExtra(EXTRA_BLOCKED_PACKAGE, packageName).putExtra("reason", reason)
+            )
+        }.onFailure { Log.e(TAG, "Broadcast error: ${it.message}") }
+    }
 
-    override fun onInterrupt() = Log.d(TAG, "Accessibility service interrupted.")
+    override fun onInterrupt() {
+        Log.d(TAG, "Accessibility service interrupted.")
+    }
 
     override fun onDestroy() {
         super.onDestroy()
@@ -271,9 +279,14 @@ class KidGuardAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun launchHomeScreen() = runCatching {
-        startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
-    }.onFailure { Log.e(TAG, "Home launch error: ${it.message}") }.let {}
+    private fun launchHomeScreen() {
+        runCatching {
+            startActivity(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                    .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            )
+        }.onFailure { Log.e(TAG, "Home launch error: ${it.message}") }
+    }
 
     private fun getDeviceCode(): String {
         val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_PAIRING_CODE, null)

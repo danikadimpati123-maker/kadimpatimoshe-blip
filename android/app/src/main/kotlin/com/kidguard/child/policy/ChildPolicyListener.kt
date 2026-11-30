@@ -1,7 +1,10 @@
 package com.kidguard.child.policy
 
 import android.util.Log
-import com.google.firebase.database.*
+import com.google.firebase.database.DataSnapshot
+import com.google.firebase.database.DatabaseError
+import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.ValueEventListener
 import com.google.gson.Gson
 
 class ChildPolicyListener {
@@ -22,12 +25,9 @@ class ChildPolicyListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 if (!snapshot.exists()) return
                 try {
-                    val json = gson.toJson(snapshot.value)
-                    val policy = gson.fromJson(json, Policy::class.java)
-                    if (policy != null) {
-                        Log.d(TAG, "Child policy updated successfully for device $deviceCode")
-                        onPolicyUpdated(policy)
-                    }
+                    val policy = gson.fromJson(gson.toJson(snapshot.value), Policy::class.java)
+                    onPolicyUpdated(policy)
+                    Log.d(TAG, "Child policy updated successfully for device $deviceCode")
                 } catch (e: Exception) {
                     Log.e(TAG, "Error deserializing policy for device $deviceCode: ${e.message}", e)
                 }
@@ -38,10 +38,7 @@ class ChildPolicyListener {
             }
         }
 
-        db.child("devices")
-            .child(deviceCode)
-            .child("policy")
-            .addValueEventListener(activeListener!!)
+        db.child("devices").child(deviceCode).child("policy").addValueEventListener(activeListener!!)
     }
 
     fun stop() {

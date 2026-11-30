@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'rtdb_client_service.dart';
@@ -41,7 +42,6 @@ class AudioStreamService {
     try {
       await stopAudioStream(_currentPairingCode);
 
-      // 1. Capture real physical microphone stream
       final mediaConstraints = <String, dynamic>{
         'audio': {
           'sampleRate': _sampleRate,
@@ -51,26 +51,21 @@ class AudioStreamService {
         },
         'video': false,
       };
-
       _audioStream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
 
-      // 2. Initialize real WebRTC PeerConnection for Audio Relay
       final rtcConfig = <String, dynamic>{
         'iceServers': [
           {'urls': 'stun:stun.l.google.com:19302'},
         ],
         'sdpSemantics': 'unified-plan',
       };
-
       _peerConnection = await createPeerConnection(rtcConfig);
 
       for (final track in _audioStream!.getAudioTracks()) {
         await _peerConnection!.addTrack(track, _audioStream!);
       }
-
       _isTransmitting = true;
 
-      // 3. Update RTDB status
       await _rtdbClient.updatePath(
         'devices/$_currentPairingCode/audio',
         {
@@ -82,8 +77,6 @@ class AudioStreamService {
           'startedAt': DateTime.now().millisecondsSinceEpoch,
         },
       );
-
-      // 4. Update Android 14 Foreground Service Notification
       await _foregroundService.updateNotification(
         title: 'KidGuard Audio Active',
         text: 'One-way background microphone relay active',
@@ -107,7 +100,6 @@ class AudioStreamService {
     final db = FirebaseDatabase.instance;
     final audioRef = db.ref('devices/$pairingCode/audio');
 
-    // 1. Listen for SDP Offers/Answers
     _signalingSubscription = audioRef.onValue.listen((event) async {
       if (!_isTransmitting || _peerConnection == null) return;
 
@@ -115,18 +107,14 @@ class AudioStreamService {
       if (data is Map) {
         final offer = data['offer'];
         final answer = data['answer'];
-
-        // Child side: If there is an offer from parent and we haven't answered yet
-        if (offer != null && answer == null) {
+        if (offer is Map && answer == null) {
           final sdp = offer['sdp'] as String?;
           final type = offer['type'] as String? ?? 'offer';
-
           if (sdp != null && _peerConnection?.signalingState == RTCSignalingState.RTCSignalingStateStable) {
             try {
               await _peerConnection!.setRemoteDescription(RTCSessionDescription(sdp, type));
               final createdAnswer = await _peerConnection!.createAnswer();
               await _peerConnection!.setLocalDescription(createdAnswer);
-
               await audioRef.update({
                 'answer': {
                   'type': createdAnswer.type,
@@ -142,15 +130,14 @@ class AudioStreamService {
       }
     });
 
-    // 2. Listen for Parent ICE Candidates
     _iceSubscription = db.ref('devices/$pairingCode/audio/parentCandidates').onChildAdded.listen((event) async {
       final candidateData = event.snapshot.value;
       if (candidateData is Map && _peerConnection != null) {
         try {
           await _peerConnection!.addCandidate(RTCIceCandidate(
-            candidateData['candidate'],
-            candidateData['sdpMid'],
-            candidateData['sdpMLineIndex'],
+            candidateData['candidate'] as String?,
+            candidateData['sdpMid'] as String?,
+            candidateData['sdpMLineIndex'] as int?,
           ));
         } catch (e) {
           debugPrint('Error adding ICE candidate: $e');
@@ -158,7 +145,6 @@ class AudioStreamService {
       }
     });
 
-    // 3. Generate and push Child ICE Candidates
     _peerConnection!.onIceCandidate = (candidate) async {
       if (candidate.candidate != null) {
         await db.ref('devices/$pairingCode/audio/childCandidates').push().set({
@@ -174,8 +160,8 @@ class AudioStreamService {
   /// Stops physical microphone streaming
   Future<bool> stopAudioStream(String pairingCode) async {
     _isTransmitting = false;
-    _signalingSubscription?.cancel();
-    _iceSubscription?.cancel();
+    await _signalingSubscription?.cancel();
+    await _iceSubscription?.cancel();
 
     try {
       if (_audioStream != null) {
@@ -202,7 +188,6 @@ class AudioStreamService {
           },
         );
       }
-
       onStateChanged?.call(false);
       return true;
     } catch (e) {
@@ -212,10 +197,9 @@ class AudioStreamService {
 
   Future<bool> toggleAudioStream(String pairingCode) async {
     if (_isTransmitting) {
-      return await stopAudioStream(pairingCode);
-    } else {
-      return await startAudioStream(pairingCode: pairingCode);
+      return stopAudioStream(pairingCode);
     }
+    return startAudioStream(pairingCode: pairingCode);
   }
 
   void dispose() {
